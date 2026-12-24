@@ -1,94 +1,105 @@
 
-name: Website Mirror
+name: Website Mirror Downloader
 
 on:
   workflow_dispatch:
     inputs:
       website_url:
-        description: "Enter the website URL to mirror"
+        description: "Enter the website URL"
         required: true
         type: string
-        default: "https://example.com/"
-
       depth:
         description: "Website crawling depth"
         required: true
-        type: choice
-        options:
-          - "1"
-          - "2"
-          - "3"
-          - "4"
-          - "5"
         default: "3"
+        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: website-mirror
-  cancel-in-progress: false
-
 jobs:
-  mirror:
+  download-website:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
 
     steps:
-      - name: Install HTTrack
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y httrack
+          sudo apt-get install -y wget zip python3
 
-      - name: Create output directory
-        run: mkdir -p website-copy
-
-      - name: Mirror Website
-        timeout-minutes: 100
+      - name: Validate website URL
         env:
           WEBSITE_URL: ${{ inputs.website_url }}
           DEPTH: ${{ inputs.depth }}
         run: |
-          set -o pipefail
+          set -euo pipefail
 
-          if [[ ! "$WEBSITE_URL" =~ ^https?:// ]]; then
-            echo "Invalid website URL"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import os
+          from urllib.parse import urlparse
 
-          echo "Starting website mirror: $WEBSITE_URL"
+          url = os.environ["WEBSITE_URL"]
+          depth = os.environ["DEPTH"]
 
-          httrack "$WEBSITE_URL" \
-            -O "./website-copy" \
-            "+*" \
-            "-*/logout*" \
-            "-*/delete*" \
-            --depth="$DEPTH" \
-            --sockets=4 \
-            --retries=2 \
+          parsed = urlparse(url)
+
+          if parsed.scheme not in ("http", "https") or not parsed.hostname:
+              raise SystemExit("Invalid website URL")
+
+          if not depth.isdigit() or int(depth) < 1 or int(depth) > 10:
+              raise SystemExit("Depth must be between 1 and 10")
+
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"WEBSITE_HOST={parsed.hostname}\n")
+          PY
+
+      - name: Download website
+        env:
+          WEBSITE_URL: ${{ inputs.website_url }}
+          DEPTH: ${{ inputs.depth }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p website-copy
+
+          echo "Starting website download..."
+          echo "Website: $WEBSITE_URL"
+          echo "Depth: $DEPTH"
+
+          wget \
+            --recursive \
+            --level="$DEPTH" \
+            --convert-links \
+            --adjust-extension \
+            --page-requisites \
+            --no-parent \
+            --domains="$WEBSITE_HOST" \
+            --reject-regex='/(logout|delete)(/|$)' \
             --timeout=30 \
-            --extended-parsing \
-            --robots \
-            -v 2>&1 | tee website-copy/mirror.log
+            --tries=2 \
+            --wait=1 \
+            --random-wait \
+            --directory-prefix=website-copy \
+            --user-agent="Mozilla/5.0" \
+            "$WEBSITE_URL" 2>&1 | tee mirror.log
 
-      - name: Verify Download
+      - name: Create ZIP archive
         if: always()
         run: |
-          echo "Total files:"
-          find website-copy -type f | wc -l
+          if [ -d website-copy ]; then
+            zip -r website-copy.zip website-copy
+          fi
 
-          echo "HTML files:"
-          find website-copy -type f \
-            \( -iname "*.html" -o -iname "*.htm" \) | head -50
-
-          echo "Directory size:"
-          du -sh website-copy || true
-
-      - name: Upload Website Artifact
+      - name: Upload downloaded website
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: website-copy
-          path: website-copy/
+          name: website-mirror
+          path: |
+            website-copy.zip
+            mirror.log
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 7
