@@ -34,8 +34,8 @@ jobs:
           httrack "https://www.thewebtab.com/" \
             -O "./website-copy" \
             "-*" \
-            "+www.thewebtab.com/*" \
-            "+thewebtab.com/*" \
+            "+www.flux.dashboardpack.com/*" \
+            "+flux.dashboardpack.com/*" \
             --depth=3 \
             --sockets=4 \
             --retries=2 \
