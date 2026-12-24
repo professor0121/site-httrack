@@ -27,15 +27,15 @@ jobs:
 
       - name: Mirror TheWebTab website
         timeout-minutes: 100
-        continue-on-error: true
         run: |
           set -o pipefail
 
           httrack "https://www.thewebtab.com/" \
             -O "./website-copy" \
-            "-*" \
-            "+https://flux.dashboardpack.com/*" \
+            "+*.thewebtab.com/*" \
+            "+thewebtab.com/*" \
             "+flux.dashboardpack.com/*" \
+            "+*.flux.dashboardpack.com/*" \
             --depth=3 \
             --sockets=4 \
             --retries=2 \
@@ -53,20 +53,36 @@ jobs:
         run: |
           echo "Checking downloaded files..."
 
-          find website-copy -type f | head -100
-
-          echo ""
           echo "Total files:"
           find website-copy -type f | wc -l
 
-          echo ""
           echo "HTML files:"
           find website-copy -type f \
             \( -iname "*.html" -o -iname "*.htm" \) | head -50
 
-          echo ""
+          echo "CSS files:"
+          find website-copy -type f -iname "*.css" | head -30
+
+          echo "JavaScript files:"
+          find website-copy -type f -iname "*.js" | head -30
+
           echo "Directory size:"
           du -sh website-copy || true
+
+          echo "Recent HTTrack logs:"
+          tail -50 website-copy/mirror.log || true
+
+      - name: Check downloaded HTML
+        if: always()
+        run: |
+          HTML_COUNT=$(find website-copy -type f \
+            \( -iname "*.html" -o -iname "*.htm" \) | wc -l)
+
+          echo "HTML files found: $HTML_COUNT"
+
+          if [ "$HTML_COUNT" -eq 0 ]; then
+            echo "::warning::No HTML files downloaded. Check HTTrack logs."
+          fi
 
       - name: Upload website mirror
         if: always()
