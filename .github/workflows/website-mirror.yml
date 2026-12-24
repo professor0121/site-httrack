@@ -3,6 +3,24 @@ name: Website Mirror
 
 on:
   workflow_dispatch:
+    inputs:
+      website_url:
+        description: "Enter the website URL to mirror"
+        required: true
+        type: string
+        default: "https://example.com/"
+
+      depth:
+        description: "Website crawling depth"
+        required: true
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+        default: "3"
 
 permissions:
   contents: read
@@ -25,34 +43,37 @@ jobs:
       - name: Create output directory
         run: mkdir -p website-copy
 
-      - name: Mirror TheWebTab website
+      - name: Mirror Website
         timeout-minutes: 100
+        env:
+          WEBSITE_URL: ${{ inputs.website_url }}
+          DEPTH: ${{ inputs.depth }}
         run: |
           set -o pipefail
 
-          httrack "https://www.thewebtab.com/" \
+          if [[ ! "$WEBSITE_URL" =~ ^https?:// ]]; then
+            echo "Invalid website URL"
+            exit 1
+          fi
+
+          echo "Starting website mirror: $WEBSITE_URL"
+
+          httrack "$WEBSITE_URL" \
             -O "./website-copy" \
-            "+*.thewebtab.com/*" \
-            "+thewebtab.com/*" \
-            "+flux.dashboardpack.com/*" \
-            "+*.flux.dashboardpack.com/*" \
-            --depth=3 \
+            "+*" \
+            "-*/logout*" \
+            "-*/delete*" \
+            --depth="$DEPTH" \
             --sockets=4 \
             --retries=2 \
             --timeout=30 \
-            --max-time=6000 \
-            --max-rate=500000 \
-            --connection-per-second=2 \
             --extended-parsing \
-            --keep-links=0 \
             --robots \
             -v 2>&1 | tee website-copy/mirror.log
 
-      - name: Verify downloaded website
+      - name: Verify Download
         if: always()
         run: |
-          echo "Checking downloaded files..."
-
           echo "Total files:"
           find website-copy -type f | wc -l
 
@@ -60,35 +81,14 @@ jobs:
           find website-copy -type f \
             \( -iname "*.html" -o -iname "*.htm" \) | head -50
 
-          echo "CSS files:"
-          find website-copy -type f -iname "*.css" | head -30
-
-          echo "JavaScript files:"
-          find website-copy -type f -iname "*.js" | head -30
-
           echo "Directory size:"
           du -sh website-copy || true
 
-          echo "Recent HTTrack logs:"
-          tail -50 website-copy/mirror.log || true
-
-      - name: Check downloaded HTML
-        if: always()
-        run: |
-          HTML_COUNT=$(find website-copy -type f \
-            \( -iname "*.html" -o -iname "*.htm" \) | wc -l)
-
-          echo "HTML files found: $HTML_COUNT"
-
-          if [ "$HTML_COUNT" -eq 0 ]; then
-            echo "::warning::No HTML files downloaded. Check HTTrack logs."
-          fi
-
-      - name: Upload website mirror
+      - name: Upload Website Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: thewebtab-website-copy
+          name: website-copy
           path: website-copy/
           if-no-files-found: warn
           retention-days: 3
