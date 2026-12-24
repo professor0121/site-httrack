@@ -1,15 +1,17 @@
 
-name: Website Mirror Downloader
+name: Website Mirror
 
 on:
   workflow_dispatch:
     inputs:
       website_url:
-        description: "Enter the website URL"
+        description: "Enter website URL"
         required: true
+        default: "https://flux.dashboardpack.com/"
         type: string
+
       depth:
-        description: "Website crawling depth"
+        description: "Website download depth"
         required: true
         default: "3"
         type: string
@@ -18,88 +20,110 @@ permissions:
   contents: read
 
 jobs:
-  download-website:
+  mirror:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install dependencies
+      - name: Install HTTrack
         run: |
           sudo apt-get update
-          sudo apt-get install -y wget zip python3
+          sudo apt-get install -y httrack zip
+
+      - name: Check HTTrack
+        run: |
+          httrack --version
 
       - name: Validate website URL
         env:
           WEBSITE_URL: ${{ inputs.website_url }}
           DEPTH: ${{ inputs.depth }}
         run: |
-          set -euo pipefail
+          if [[ ! "$WEBSITE_URL" =~ ^https?:// ]]; then
+            echo "::error::Invalid website URL"
+            exit 1
+          fi
 
-          python3 - <<'PY'
-          import os
-          from urllib.parse import urlparse
+          if ! [[ "$DEPTH" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Depth must be a positive integer"
+            exit 1
+          fi
 
-          url = os.environ["WEBSITE_URL"]
-          depth = os.environ["DEPTH"]
-
-          parsed = urlparse(url)
-
-          if parsed.scheme not in ("http", "https") or not parsed.hostname:
-              raise SystemExit("Invalid website URL")
-
-          if not depth.isdigit() or int(depth) < 1 or int(depth) > 10:
-              raise SystemExit("Depth must be between 1 and 10")
-
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write(f"WEBSITE_HOST={parsed.hostname}\n")
-          PY
-
-      - name: Download website
+      - name: Download Website
         env:
           WEBSITE_URL: ${{ inputs.website_url }}
           DEPTH: ${{ inputs.depth }}
         run: |
-          set -euo pipefail
-
           mkdir -p website-copy
 
-          echo "Starting website download..."
-          echo "Website: $WEBSITE_URL"
-          echo "Depth: $DEPTH"
+          echo "Starting website mirror: $WEBSITE_URL"
 
-          wget \
-            --recursive \
-            --level="$DEPTH" \
-            --convert-links \
-            --adjust-extension \
-            --page-requisites \
-            --no-parent \
-            --domains="$WEBSITE_HOST" \
-            --reject-regex='/(logout|delete)(/|$)' \
-            --timeout=30 \
-            --tries=2 \
-            --wait=1 \
-            --random-wait \
-            --directory-prefix=website-copy \
-            --user-agent="Mozilla/5.0" \
-            "$WEBSITE_URL" 2>&1 | tee mirror.log
+          set +e
 
-      - name: Create ZIP archive
+          httrack "$WEBSITE_URL" \
+            -O "./website-copy" \
+            "+*" \
+            "-*/logout*" \
+            "-*/delete*" \
+            -r"$DEPTH" \
+            -c4 \
+            -R2 \
+            -T30 \
+            -v 2>&1 | tee ./website-copy/mirror.log
+
+          HTTRACK_EXIT=${PIPESTATUS[0]}
+
+          echo "HTTrack exit code: $HTTRACK_EXIT"
+
+          if [ "$HTTRACK_EXIT" -ne 0 ]; then
+            echo "::warning::HTTrack returned exit code $HTTRACK_EXIT"
+          fi
+
+          FILE_COUNT=$(find website-copy -type f ! -name mirror.log | wc -l)
+
+          echo "Total downloaded files: $FILE_COUNT"
+
+          if [ "$FILE_COUNT" -eq 0 ]; then
+            echo "::error::No website files downloaded"
+            exit 1
+          fi
+
+          echo "Website download completed"
+
+      - name: Verify Downloaded Files
+        if: always()
+        run: |
+          echo "Website directory structure:"
+          find website-copy -maxdepth 4 -type f | head -200
+
+          echo "HTML files:"
+          find website-copy -type f -name "*.html" | wc -l
+
+          echo "CSS files:"
+          find website-copy -type f -name "*.css" | wc -l
+
+          echo "JavaScript files:"
+          find website-copy -type f -name "*.js" | wc -l
+
+          echo "Image files:"
+          find website-copy -type f \
+            \( -iname "*.png" -o -iname "*.jpg" \
+            -o -iname "*.jpeg" -o -iname "*.webp" \
+            -o -iname "*.svg" \) | wc -l
+
+      - name: Create ZIP Archive
         if: always()
         run: |
           if [ -d website-copy ]; then
-            zip -r website-copy.zip website-copy
+            zip -qr website-copy.zip website-copy
+            ls -lh website-copy.zip
           fi
 
-      - name: Upload downloaded website
+      - name: Upload Website ZIP
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: website-mirror
-          path: |
-            website-copy.zip
-            mirror.log
+          path: website-copy.zip
           if-no-files-found: warn
           retention-days: 7
